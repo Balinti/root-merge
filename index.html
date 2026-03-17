@@ -1,0 +1,1089 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-4099346100621490" crossorigin="anonymous"></script>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <title>Root Merge - Free HTML5 Game</title>
+  <meta name="description" content="Play Root Merge - Tap roots to combine matching numbers as the underground cave rotates and floods with mud.">
+  <meta name="theme-color" content="#1a0a2e">
+  <meta property="og:title" content="Root Merge - Free HTML5 Game">
+  <meta property="og:description" content="Tap roots to combine matching numbers before the mud rises!">
+  <meta property="og:type" content="website">
+  <meta property="og:image" content="https://balinti.github.io/root-merge/preview.png">
+  <meta property="og:url" content="https://balinti.github.io/root-merge/">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Root Merge - Free HTML5 Game">
+  <meta name="twitter:description" content="Tap roots to combine matching numbers before the mud rises!">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%; height: 100%;
+      background: #0a0514;
+      display: flex; align-items: center; justify-content: center;
+      overflow: hidden;
+      font-family: 'Segoe UI', Arial, sans-serif;
+      touch-action: none;
+    }
+    #gameContainer {
+      position: relative;
+      width: 100%;
+      max-width: 420px;
+      height: 100vh;
+      max-height: 750px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+<div id="gameContainer">
+  <canvas id="gameCanvas"></canvas>
+</div>
+<script>
+(function() {
+'use strict';
+
+// ─── Canvas Setup ─────────────────────────────────────────────────────────────
+const container = document.getElementById('gameContainer');
+const canvas    = document.getElementById('gameCanvas');
+const ctx       = canvas.getContext('2d');
+
+let W = 420, H = 750;
+let DPR = window.devicePixelRatio || 1;
+
+function resize() {
+  const rect = container.getBoundingClientRect();
+  W = rect.width;
+  H = rect.height;
+  canvas.width  = W * DPR;
+  canvas.height = H * DPR;
+  canvas.style.width  = W + 'px';
+  canvas.style.height = H + 'px';
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+}
+resize();
+window.addEventListener('resize', resize);
+
+// ─── Constants ────────────────────────────────────────────────────────────────
+const SLOT_COUNT   = 8;
+const VALUES       = [2, 4, 8, 16, 32];
+const ROOT_RADIUS  = 28;
+const TENDRIL_TOP  = 60; // y offset from top where tendrils attach
+const STALACTITE_COUNT = 14;
+
+// Color by value
+const VALUE_COLORS = {
+  2:  { h: 120, s: 70, l: 48 },   // green
+  4:  { h: 82,  s: 75, l: 46 },   // yellow-green
+  8:  { h: 30,  s: 90, l: 52 },   // orange
+  16: { h: 0,   s: 85, l: 52 },   // red
+  32: { h: 280, s: 80, l: 55 },   // purple
+};
+
+// ─── State ────────────────────────────────────────────────────────────────────
+let state = 'start'; // 'start' | 'playing' | 'gameover'
+let score = 0;
+let bestScore = parseInt(localStorage.getItem('rootMergeBest') || '0', 10);
+let roots = [];
+let particles = [];
+let floatingTexts = [];
+let mudY = 0;
+let mudSpeed = 0;
+let comboCount = 0;
+let comboTimer = 0;
+const COMBO_WINDOW = 2.0; // seconds
+let selectedRoot = null;
+let hueShift = 0;
+let paletteFlashTimer = 0;
+let lastPaletteScore = 0;
+
+// Screen shake
+let shakeX = 0, shakeY = 0, shakeMag = 0, shakeDuration = 0, shakeTimer = 0;
+
+// Mud bubbles
+let mudBubbles = [];
+
+// Stalactites (generated once)
+let stalactites = [];
+
+// ─── Helpers ──────────────────────────────────────────────────────────────────
+function lerp(a, b, t) { return a + (b - a) * t; }
+function rand(min, max) { return Math.random() * (max - min) + min; }
+function randInt(min, max) { return Math.floor(rand(min, max + 1)); }
+
+function roundRect(cx, cy, rx, ry, r) {
+  const x = cx - rx, y = cy - ry, w = rx * 2, h = ry * 2;
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+function getSlotX(index) {
+  const margin = W * 0.08;
+  const spacing = (W - margin * 2) / (SLOT_COUNT - 1);
+  return margin + index * spacing;
+}
+
+function pickValue() {
+  const weights = score < 50
+    ? [60, 30, 8,  2,  0]
+    : score < 150
+    ? [40, 30, 18, 9,  3]
+    : [20, 25, 25, 20, 10];
+  let roll = Math.random() * 100, cum = 0;
+  for (let i = 0; i < VALUES.length; i++) {
+    cum += weights[i];
+    if (roll < cum) return VALUES[i];
+  }
+  return 2;
+}
+
+function getMudSpeed() {
+  const base = 3;
+  if (score < 50)  return base + score * 0.04;
+  if (score < 150) return base + 2 + (score - 50) * 0.06;
+  return base + 8 + (score - 150) * 0.03;
+}
+
+function triggerShake(mag, dur) {
+  shakeMag = mag; shakeDuration = dur; shakeTimer = dur;
+}
+
+function getValueColor(value, alpha) {
+  const c = VALUE_COLORS[value] || { h: 60, s: 70, l: 50 };
+  const h = (c.h + hueShift) % 360;
+  if (alpha !== undefined) return `hsla(${h},${c.s}%,${c.l}%,${alpha})`;
+  return `hsl(${h},${c.s}%,${c.l}%)`;
+}
+
+// ─── Root Class ────────────────────────────────────────────────────────────────
+class Root {
+  constructor(slotIndex, value, fromY) {
+    this.slot   = slotIndex;
+    this.value  = value;
+    this.x      = getSlotX(slotIndex);
+    this.y      = fromY !== undefined ? fromY : -ROOT_RADIUS * 2;
+    this.targetY = TENDRIL_TOP + 80 + slotIndex % 3 * 55 + Math.random() * 60;
+    this.falling = true;
+    this.swayOffset = Math.random() * Math.PI * 2;
+    this.swaySpeed  = 0.6 + Math.random() * 0.5;
+    this.swayAmp    = 5 + Math.random() * 6;
+    this.age = 0;
+    this.selected = false;
+    this.selectAngle = 0;
+    this.merging = false;
+    this.mergeTimer = 0;
+    this.scale = 1;
+    this.popScale = 1;
+  }
+
+  get cx() {
+    if (this.falling) return this.x;
+    return this.x + Math.sin(this.swayOffset + this.age * this.swaySpeed) * this.swayAmp;
+  }
+
+  get tendrilAttachX() { return this.x; }
+
+  update(dt) {
+    this.age += dt;
+    if (this.falling) {
+      this.y += (this.targetY - this.y) * (1 - Math.pow(0.01, dt * 4));
+      if (Math.abs(this.y - this.targetY) < 1) {
+        this.y = this.targetY;
+        this.falling = false;
+        this.popScale = 1.3;
+      }
+    }
+    if (this.selected) {
+      this.selectAngle += dt * 2.5;
+    }
+    if (this.popScale > 1) {
+      this.popScale = Math.max(1, this.popScale - dt * 3);
+    }
+  }
+
+  isHit(px, py) {
+    const dx = px - this.cx, dy = py - this.y;
+    return Math.sqrt(dx * dx + dy * dy) <= ROOT_RADIUS * 1.3;
+  }
+
+  draw() {
+    if (this.merging) return;
+    const cx = this.cx;
+    const cy = this.y;
+    const sc = this.popScale;
+    const r  = ROOT_RADIUS * sc;
+
+    // Tendril (from ceiling to bulb)
+    const attachX = this.tendrilAttachX;
+    const attachY = TENDRIL_TOP;
+    ctx.beginPath();
+    ctx.moveTo(attachX, attachY);
+    // slight curve
+    const midX = (attachX + cx) / 2 + Math.sin(this.age * this.swaySpeed * 0.5) * 4;
+    const midY = (attachY + cy) / 2;
+    ctx.quadraticCurveTo(midX, midY, cx, cy - r + 4);
+    ctx.strokeStyle = `hsl(${(100 + hueShift) % 360}, 40%, 28%)`;
+    ctx.lineWidth = 3;
+    ctx.lineCap = 'round';
+    ctx.stroke();
+
+    // Bulb shadow
+    ctx.save();
+    ctx.shadowColor = 'rgba(0,0,0,0.5)';
+    ctx.shadowBlur = 8;
+    ctx.shadowOffsetY = 4;
+
+    // Bulb fill gradient
+    const grad = ctx.createRadialGradient(cx - r * 0.25, cy - r * 0.25, r * 0.1, cx, cy, r);
+    const c = VALUE_COLORS[this.value] || { h: 60, s: 70, l: 50 };
+    const h = (c.h + hueShift) % 360;
+    grad.addColorStop(0, `hsl(${h},${c.s}%,${Math.min(c.l + 22, 90)}%)`);
+    grad.addColorStop(0.6, `hsl(${h},${c.s}%,${c.l}%)`);
+    grad.addColorStop(1, `hsl(${h},${c.s}%,${Math.max(c.l - 15, 10)}%)`);
+
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fillStyle = grad;
+    ctx.fill();
+    ctx.restore();
+
+    // Border
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.strokeStyle = `hsl(${h},${c.s}%,${Math.max(c.l - 20, 10)}%)`;
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+
+    // Specular shine
+    ctx.beginPath();
+    ctx.arc(cx - r * 0.28, cy - r * 0.3, r * 0.25, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255,255,255,0.22)';
+    ctx.fill();
+
+    // Selected dashed ring
+    if (this.selected) {
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(this.selectAngle);
+      ctx.beginPath();
+      ctx.arc(0, 0, r + 9, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+      ctx.lineWidth = 2.5;
+      ctx.setLineDash([8, 6]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+
+      // Glow ring
+      ctx.beginPath();
+      ctx.arc(cx, cy, r + 9, 0, Math.PI * 2);
+      ctx.strokeStyle = `hsla(${h},100%,75%,0.35)`;
+      ctx.lineWidth = 7;
+      ctx.stroke();
+    }
+
+    // Value label
+    ctx.save();
+    ctx.font = `bold ${r * 0.72}px 'Segoe UI', Arial, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#fff';
+    ctx.shadowColor = 'rgba(0,0,0,0.7)';
+    ctx.shadowBlur = 4;
+    ctx.fillText(String(this.value), cx, cy + 1);
+    ctx.restore();
+  }
+}
+
+// ─── Particle Class ────────────────────────────────────────────────────────────
+class Particle {
+  constructor(x, y, color) {
+    this.x = x; this.y = y;
+    this.vx = rand(-220, 220);
+    this.vy = rand(-260, 60);
+    this.life = 1;
+    this.decay = rand(1.2, 2.0);
+    this.r = rand(3, 8);
+    this.color = color;
+    this.gravity = 380;
+  }
+  update(dt) {
+    this.x += this.vx * dt;
+    this.y += this.vy * dt;
+    this.vy += this.gravity * dt;
+    this.life -= this.decay * dt;
+  }
+  draw() {
+    if (this.life <= 0) return;
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, this.life);
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.r * this.life, 0, Math.PI * 2);
+    ctx.fillStyle = this.color;
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
+// Ring burst particle
+class RingParticle {
+  constructor(x, y, color) {
+    this.x = x; this.y = y;
+    this.r = ROOT_RADIUS * 0.8;
+    this.maxR = ROOT_RADIUS * 3.2;
+    this.life = 1;
+    this.color = color;
+  }
+  update(dt) {
+    this.r = lerp(this.r, this.maxR, 1 - Math.pow(0.001, dt * 3));
+    this.life -= dt * 2.2;
+  }
+  draw() {
+    if (this.life <= 0) return;
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, this.life * 0.7);
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.r, 0, Math.PI * 2);
+    ctx.strokeStyle = this.color;
+    ctx.lineWidth = 3 * this.life;
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+// ─── FloatingText Class ────────────────────────────────────────────────────────
+class FloatingText {
+  constructor(x, y, text, color, size) {
+    this.x = x; this.y = y;
+    this.text = text;
+    this.color = color || '#fff';
+    this.size = size || 22;
+    this.life = 1;
+    this.vy = -80;
+  }
+  update(dt) {
+    this.y += this.vy * dt;
+    this.vy *= (1 - dt * 2);
+    this.life -= dt * 1.3;
+  }
+  draw() {
+    if (this.life <= 0) return;
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, this.life);
+    ctx.font = `bold ${this.size}px 'Segoe UI', Arial, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.shadowColor = 'rgba(0,0,0,0.8)';
+    ctx.shadowBlur = 6;
+    ctx.fillStyle = this.color;
+    ctx.fillText(this.text, this.x, this.y);
+    ctx.restore();
+  }
+}
+
+// ─── Generate Stalactites ─────────────────────────────────────────────────────
+function generateStalactites() {
+  stalactites = [];
+  for (let i = 0; i < STALACTITE_COUNT; i++) {
+    stalactites.push({
+      x: rand(0, 1),
+      height: rand(20, 70),
+      width: rand(12, 30),
+    });
+  }
+}
+
+// ─── Init / Reset ─────────────────────────────────────────────────────────────
+function initGame() {
+  roots = [];
+  particles = [];
+  floatingTexts = [];
+  mudBubbles = [];
+  score = 0;
+  mudY = H * 0.98;
+  mudSpeed = getMudSpeed();
+  comboCount = 0;
+  comboTimer = 0;
+  selectedRoot = null;
+  hueShift = 0;
+  paletteFlashTimer = 0;
+  lastPaletteScore = 0;
+  shakeX = 0; shakeY = 0; shakeMag = 0; shakeDuration = 0; shakeTimer = 0;
+
+  // Spawn initial roots
+  for (let i = 0; i < SLOT_COUNT; i++) {
+    spawnRoot(i, undefined, -ROOT_RADIUS * 2 - i * 15);
+  }
+}
+
+// ─── Spawn Root ────────────────────────────────────────────────────────────────
+function spawnRoot(slotIndex, value, fromY) {
+  if (value === undefined) value = pickValue();
+  // Remove any existing root in that slot
+  roots = roots.filter(r => r.slot !== slotIndex);
+  const r = new Root(slotIndex, value, fromY);
+  roots.push(r);
+  return r;
+}
+
+// ─── Handle Merge ─────────────────────────────────────────────────────────────
+function handleMerge(a, b) {
+  const mx = (a.cx + b.cx) / 2;
+  const my = (a.y  + b.y ) / 2;
+  const mergedVal = a.value + b.value;
+  const multiplier = Math.min(comboCount + 1, 5);
+  const gained = mergedVal * multiplier;
+  score += gained;
+
+  // Combo logic
+  comboCount++;
+  comboTimer = COMBO_WINDOW;
+
+  // Particles
+  const col = getValueColor(a.value);
+  for (let i = 0; i < 22; i++) {
+    particles.push(new Particle(a.cx, a.y, col));
+    if (i < 22) particles.push(new Particle(b.cx, b.y, col));
+  }
+  particles.push(new RingParticle(mx, my, col));
+  particles.push(new RingParticle(a.cx, a.y, col));
+  particles.push(new RingParticle(b.cx, b.y, col));
+
+  // Floating score text
+  const scoreStr = multiplier > 1 ? `+${gained} ×${multiplier}!` : `+${gained}`;
+  floatingTexts.push(new FloatingText(mx, my - 10, scoreStr, col, multiplier > 1 ? 28 : 22));
+
+  if (multiplier >= 2) {
+    floatingTexts.push(new FloatingText(W / 2, H * 0.35, `COMBO ×${multiplier}!`, '#fff', 34));
+  }
+
+  // Mark as merging so they don't draw
+  a.merging = true;
+  b.merging = true;
+
+  // Respawn both slots with new (halved?) value root
+  const newVal = Math.max(2, mergedVal > 32 ? 32 : (Math.random() < 0.4 ? mergedVal / 2 : pickValue()));
+  setTimeout(() => {
+    // Check slots still exist
+    if (state !== 'playing') return;
+    const slotA = a.slot, slotB = b.slot;
+    const valToSpawn = pickValue();
+    spawnRoot(slotA, valToSpawn, -ROOT_RADIUS * 2);
+    spawnRoot(slotB, valToSpawn === valToSpawn ? pickValue() : valToSpawn, -ROOT_RADIUS * 2);
+  }, 350);
+
+  // Palette shift check
+  if (score >= lastPaletteScore + 50) {
+    lastPaletteScore = Math.floor(score / 50) * 50;
+    hueShift = (hueShift + 60) % 360;
+    paletteFlashTimer = 0.25;
+  }
+
+  // Best score
+  if (score > bestScore) {
+    bestScore = score;
+    localStorage.setItem('rootMergeBest', String(bestScore));
+  }
+
+  selectedRoot = null;
+}
+
+// ─── Check Game Over ──────────────────────────────────────────────────────────
+function checkGameOver() {
+  for (const r of roots) {
+    if (!r.merging && !r.falling && r.y + ROOT_RADIUS * 0.7 >= mudY) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// ─── Draw Background ──────────────────────────────────────────────────────────
+function drawBackground() {
+  const baseH = (260 + hueShift) % 360;
+  const grad = ctx.createLinearGradient(0, 0, 0, H);
+  grad.addColorStop(0, `hsl(${baseH}, 35%, 8%)`);
+  grad.addColorStop(0.5, `hsl(${(baseH + 20) % 360}, 28%, 11%)`);
+  grad.addColorStop(1, `hsl(${(baseH + 40) % 360}, 22%, 6%)`);
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, W, H);
+
+  // Cave wall texture lines (left and right)
+  ctx.strokeStyle = `hsla(${baseH}, 20%, 20%, 0.3)`;
+  ctx.lineWidth = 1;
+  for (let i = 0; i < 8; i++) {
+    const y1 = 80 + i * 90;
+    const y2 = y1 + 60;
+    // Left
+    ctx.beginPath();
+    ctx.moveTo(5, y1);
+    ctx.quadraticCurveTo(20, (y1 + y2) / 2, 8, y2);
+    ctx.stroke();
+    // Right
+    ctx.beginPath();
+    ctx.moveTo(W - 5, y1 + 20);
+    ctx.quadraticCurveTo(W - 22, (y1 + y2) / 2, W - 10, y2 + 15);
+    ctx.stroke();
+  }
+}
+
+// ─── Draw Stalactites ─────────────────────────────────────────────────────────
+function drawStalactites() {
+  const baseH = (260 + hueShift) % 360;
+  for (const s of stalactites) {
+    const x = s.x * W;
+    const w = s.width;
+    const h = s.height;
+    const grad = ctx.createLinearGradient(x, 0, x, h);
+    grad.addColorStop(0, `hsl(${baseH}, 25%, 18%)`);
+    grad.addColorStop(1, `hsl(${baseH}, 18%, 9%)`);
+    ctx.beginPath();
+    ctx.moveTo(x - w / 2, 0);
+    ctx.lineTo(x + w / 2, 0);
+    ctx.lineTo(x + w * 0.15, h);
+    ctx.lineTo(x - w * 0.15, h);
+    ctx.closePath();
+    ctx.fillStyle = grad;
+    ctx.fill();
+    ctx.strokeStyle = `hsla(${baseH}, 20%, 30%, 0.4)`;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  }
+  // Ceiling line
+  ctx.fillStyle = `hsl(${baseH}, 25%, 15%)`;
+  ctx.fillRect(0, 0, W, TENDRIL_TOP - 2);
+  // Ceiling edge
+  ctx.beginPath();
+  ctx.moveTo(0, TENDRIL_TOP);
+  for (let x = 0; x <= W; x += 8) {
+    ctx.lineTo(x, TENDRIL_TOP + Math.sin(x * 0.11) * 4);
+  }
+  ctx.lineTo(W, 0); ctx.lineTo(0, 0); ctx.closePath();
+  ctx.fillStyle = `hsl(${baseH}, 28%, 13%)`;
+  ctx.fill();
+}
+
+// ─── Draw Mud ─────────────────────────────────────────────────────────────────
+function drawMud(t) {
+  // Mud bubbles
+  if (Math.random() < 0.06) {
+    mudBubbles.push({ x: rand(10, W - 10), y: mudY - rand(2, 12), r: rand(2, 6), life: 1 });
+  }
+  mudBubbles = mudBubbles.filter(b => {
+    b.life -= 0.022;
+    return b.life > 0;
+  });
+
+  const mudTop = mudY;
+
+  // Mud gradient fill
+  const mudGrad = ctx.createLinearGradient(0, mudTop, 0, H);
+  const mh = (30 + hueShift * 0.3) % 360;
+  mudGrad.addColorStop(0, `hsla(${mh}, 45%, 22%, 0.95)`);
+  mudGrad.addColorStop(0.3, `hsl(${mh}, 40%, 15%)`);
+  mudGrad.addColorStop(1, `hsl(${mh}, 35%, 8%)`);
+
+  // Wavy surface
+  ctx.beginPath();
+  ctx.moveTo(0, H);
+  ctx.lineTo(0, mudTop);
+  for (let x = 0; x <= W; x += 4) {
+    const wave = Math.sin(x * 0.04 + t * 2.0) * 4 + Math.sin(x * 0.09 - t * 1.3) * 2.5;
+    ctx.lineTo(x, mudTop + wave);
+  }
+  ctx.lineTo(W, H);
+  ctx.closePath();
+  ctx.fillStyle = mudGrad;
+  ctx.fill();
+
+  // Surface highlight line
+  ctx.beginPath();
+  for (let x = 0; x <= W; x += 4) {
+    const wave = Math.sin(x * 0.04 + t * 2.0) * 4 + Math.sin(x * 0.09 - t * 1.3) * 2.5;
+    if (x === 0) ctx.moveTo(x, mudTop + wave);
+    else ctx.lineTo(x, mudTop + wave);
+  }
+  ctx.strokeStyle = `hsla(${mh}, 60%, 45%, 0.5)`;
+  ctx.lineWidth = 2.5;
+  ctx.stroke();
+
+  // Bubbles
+  for (const b of mudBubbles) {
+    ctx.beginPath();
+    ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
+    ctx.strokeStyle = `hsla(${mh}, 50%, 55%, ${b.life * 0.6})`;
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+  }
+}
+
+// ─── Draw HUD ─────────────────────────────────────────────────────────────────
+let scorePulse = 0;
+function drawHUD(dt) {
+  if (scorePulse > 0) scorePulse -= dt * 3;
+
+  // Score box
+  const sc = 1 + Math.max(0, scorePulse) * 0.12;
+  ctx.save();
+  ctx.translate(W / 2, 22);
+  ctx.scale(sc, sc);
+
+  ctx.font = `bold 28px 'Segoe UI', Arial, sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#fff';
+  ctx.shadowColor = 'rgba(0,0,0,0.7)';
+  ctx.shadowBlur = 8;
+  ctx.fillText(String(score), 0, 0);
+  ctx.restore();
+
+  // Best score
+  ctx.font = `14px 'Segoe UI', Arial, sans-serif`;
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'top';
+  ctx.fillStyle = 'rgba(255,255,255,0.55)';
+  ctx.shadowColor = 'transparent';
+  ctx.fillText(`BEST ${bestScore}`, W - 12, 8);
+
+  // Combo timer arc
+  if (comboCount >= 2 && comboTimer > 0) {
+    const cx = 36, cy = 36, r = 18;
+    const frac = comboTimer / COMBO_WINDOW;
+    const col = `hsl(${(60 + hueShift) % 360}, 90%, 60%)`;
+
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * frac);
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 4;
+    ctx.lineCap = 'round';
+    ctx.stroke();
+
+    ctx.font = `bold 13px 'Segoe UI', Arial, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = col;
+    ctx.fillText(`×${Math.min(comboCount, 5)}`, cx, cy);
+  }
+}
+
+// ─── Draw Start Screen ────────────────────────────────────────────────────────
+function drawStartScreen(t) {
+  drawBackground();
+  drawStalactites();
+
+  // Draw some example roots decoratively
+  ctx.save();
+  ctx.globalAlpha = 0.4;
+  const exampleVals = [2, 4, 8, 16, 32, 4, 8, 2];
+  for (let i = 0; i < SLOT_COUNT; i++) {
+    const x = getSlotX(i);
+    const y = TENDRIL_TOP + 80 + (i % 3) * 55 + 20;
+    const val = exampleVals[i];
+    const c = VALUE_COLORS[val];
+    const h = (c.h + hueShift) % 360;
+    const sway = Math.sin(t * 0.7 + i * 1.1) * 6;
+    // tendril
+    ctx.beginPath();
+    ctx.moveTo(x, TENDRIL_TOP);
+    ctx.quadraticCurveTo(x + sway * 0.4, (TENDRIL_TOP + y) / 2, x + sway, y - ROOT_RADIUS);
+    ctx.strokeStyle = `hsl(${(100 + hueShift) % 360}, 40%, 28%)`;
+    ctx.lineWidth = 3;
+    ctx.lineCap = 'round';
+    ctx.stroke();
+    // bulb
+    const grad = ctx.createRadialGradient(x + sway - 7, y - 7, 3, x + sway, y, ROOT_RADIUS);
+    grad.addColorStop(0, `hsl(${h},${c.s}%,${Math.min(c.l + 22, 90)}%)`);
+    grad.addColorStop(1, `hsl(${h},${c.s}%,${c.l}%)`);
+    ctx.beginPath();
+    ctx.arc(x + sway, y, ROOT_RADIUS, 0, Math.PI * 2);
+    ctx.fillStyle = grad;
+    ctx.fill();
+    ctx.font = `bold ${ROOT_RADIUS * 0.72}px 'Segoe UI', Arial`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#fff';
+    ctx.fillText(String(val), x + sway, y + 1);
+  }
+  ctx.restore();
+
+  // Mud (low)
+  const fakeMudY = H * 0.82 + Math.sin(t * 0.4) * 8;
+  ctx.beginPath();
+  ctx.moveTo(0, H);
+  ctx.lineTo(0, fakeMudY);
+  for (let x = 0; x <= W; x += 4) {
+    const wave = Math.sin(x * 0.04 + t * 2.0) * 4 + Math.sin(x * 0.09 - t * 1.3) * 2.5;
+    ctx.lineTo(x, fakeMudY + wave);
+  }
+  ctx.lineTo(W, H); ctx.closePath();
+  const mh = (30 + hueShift * 0.3) % 360;
+  const mudGrad = ctx.createLinearGradient(0, fakeMudY, 0, H);
+  mudGrad.addColorStop(0, `hsla(${mh}, 45%, 22%, 0.95)`);
+  mudGrad.addColorStop(1, `hsl(${mh}, 35%, 8%)`);
+  ctx.fillStyle = mudGrad;
+  ctx.fill();
+
+  // Title panel
+  const panelW = W * 0.82, panelH = 100;
+  const panelX = (W - panelW) / 2, panelY = H * 0.18;
+  ctx.save();
+  ctx.shadowColor = 'rgba(0,0,0,0.6)';
+  ctx.shadowBlur = 20;
+  roundRect(panelX + panelW / 2, panelY + panelH / 2, panelW / 2, panelH / 2, 18);
+  const panGrad = ctx.createLinearGradient(panelX, panelY, panelX, panelY + panelH);
+  panGrad.addColorStop(0, 'rgba(40,20,70,0.9)');
+  panGrad.addColorStop(1, 'rgba(20,10,40,0.9)');
+  ctx.fillStyle = panGrad;
+  ctx.fill();
+  ctx.restore();
+
+  ctx.font = `bold 46px 'Segoe UI', Arial, sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#fff';
+  ctx.shadowColor = `hsl(${(120 + hueShift) % 360}, 100%, 60%)`;
+  ctx.shadowBlur = 18;
+  ctx.fillText('Root Merge', W / 2, panelY + 38);
+  ctx.shadowBlur = 0;
+
+  ctx.font = `16px 'Segoe UI', Arial, sans-serif`;
+  ctx.fillStyle = 'rgba(255,255,255,0.75)';
+  ctx.fillText('Match roots. Beat the mud.', W / 2, panelY + 78);
+
+  // Instructions
+  const iy = H * 0.5;
+  ctx.font = `14px 'Segoe UI', Arial, sans-serif`;
+  ctx.fillStyle = 'rgba(255,255,255,0.65)';
+  ctx.fillText('Tap two roots with the SAME number', W / 2, iy);
+  ctx.fillText('to MERGE them before the mud rises!', W / 2, iy + 22);
+
+  // Tap to start pulse
+  const pulse = 0.7 + 0.3 * Math.sin(t * 3.5);
+  ctx.globalAlpha = pulse;
+  ctx.font = `bold 22px 'Segoe UI', Arial, sans-serif`;
+  ctx.fillStyle = '#fff';
+  ctx.shadowColor = `hsl(${(120 + hueShift) % 360}, 100%, 60%)`;
+  ctx.shadowBlur = 12;
+  ctx.fillText('TAP TO START', W / 2, H * 0.67);
+  ctx.globalAlpha = 1;
+  ctx.shadowBlur = 0;
+
+  // Best score
+  if (bestScore > 0) {
+    ctx.font = `16px 'Segoe UI', Arial, sans-serif`;
+    ctx.fillStyle = 'rgba(255,255,255,0.5)';
+    ctx.fillText(`Personal Best: ${bestScore}`, W / 2, H * 0.73);
+  }
+}
+
+// ─── Draw Game Over Screen ────────────────────────────────────────────────────
+let gameOverReveal = 0;
+let gameOverShakePhase = 0;
+function drawGameOverScreen(dt, t) {
+  gameOverReveal = Math.min(1, gameOverReveal + dt * 3.5);
+
+  drawBackground();
+  drawStalactites();
+  // Draw roots still visible
+  for (const r of roots) r.draw();
+  // Mud
+  drawMud(t);
+
+  // Red flash overlay
+  const flashAlpha = Math.max(0, 0.45 - gameOverReveal * 0.45);
+  if (flashAlpha > 0) {
+    ctx.fillStyle = `rgba(200,30,30,${flashAlpha})`;
+    ctx.fillRect(0, 0, W, H);
+  }
+
+  // Panel
+  const panelW = W * 0.84, panelH = 290;
+  const panelX = (W - panelW) / 2, panelY = (H - panelH) / 2 - 20;
+  const alpha = Math.min(1, gameOverReveal * 1.5);
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.shadowColor = 'rgba(0,0,0,0.7)';
+  ctx.shadowBlur = 30;
+  roundRect(panelX + panelW / 2, panelY + panelH / 2, panelW / 2, panelH / 2, 20);
+  const panGrad = ctx.createLinearGradient(panelX, panelY, panelX, panelY + panelH);
+  panGrad.addColorStop(0, 'rgba(50,10,10,0.95)');
+  panGrad.addColorStop(1, 'rgba(20,5,30,0.95)');
+  ctx.fillStyle = panGrad;
+  ctx.fill();
+  ctx.restore();
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+
+  // GAME OVER title
+  ctx.font = `bold 42px 'Segoe UI', Arial, sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#ff4444';
+  ctx.shadowColor = 'rgba(255,50,50,0.6)';
+  ctx.shadowBlur = 16;
+  ctx.fillText('GAME OVER', W / 2, panelY + 52);
+  ctx.shadowBlur = 0;
+
+  // Score
+  ctx.font = `20px 'Segoe UI', Arial, sans-serif`;
+  ctx.fillStyle = 'rgba(255,255,255,0.7)';
+  ctx.fillText('SCORE', W / 2, panelY + 102);
+
+  ctx.font = `bold 56px 'Segoe UI', Arial, sans-serif`;
+  ctx.fillStyle = '#fff';
+  ctx.shadowColor = 'rgba(200,200,200,0.4)';
+  ctx.shadowBlur = 12;
+  ctx.fillText(String(score), W / 2, panelY + 152);
+  ctx.shadowBlur = 0;
+
+  // Best score
+  const isNewBest = score >= bestScore && score > 0;
+  if (isNewBest) {
+    ctx.font = `bold 18px 'Segoe UI', Arial, sans-serif`;
+    ctx.fillStyle = `hsl(${(50 + hueShift) % 360}, 100%, 65%)`;
+    ctx.shadowColor = `hsl(${(50 + hueShift) % 360}, 100%, 60%)`;
+    ctx.shadowBlur = 10;
+    ctx.fillText('★ NEW BEST! ★', W / 2, panelY + 195);
+    ctx.shadowBlur = 0;
+  } else {
+    ctx.font = `16px 'Segoe UI', Arial, sans-serif`;
+    ctx.fillStyle = 'rgba(255,255,255,0.5)';
+    ctx.fillText(`Personal Best: ${bestScore}`, W / 2, panelY + 195);
+  }
+
+  // Play Again button
+  const btnW = panelW * 0.72, btnH = 56;
+  const btnX = (W - btnW) / 2, btnY = panelY + panelH - 78;
+
+  // Button bg
+  ctx.shadowColor = `hsl(${(120 + hueShift) % 360}, 100%, 40%)`;
+  ctx.shadowBlur = 18;
+  roundRect(btnX + btnW / 2, btnY + btnH / 2, btnW / 2, btnH / 2, 14);
+  const btnGrad = ctx.createLinearGradient(btnX, btnY, btnX, btnY + btnH);
+  btnGrad.addColorStop(0, `hsl(${(130 + hueShift) % 360}, 65%, 38%)`);
+  btnGrad.addColorStop(1, `hsl(${(120 + hueShift) % 360}, 60%, 28%)`);
+  ctx.fillStyle = btnGrad;
+  ctx.fill();
+  ctx.shadowBlur = 0;
+
+  ctx.font = `bold 22px 'Segoe UI', Arial, sans-serif`;
+  ctx.fillStyle = '#fff';
+  ctx.fillText('PLAY AGAIN', W / 2, btnY + btnH / 2 + 1);
+
+  ctx.restore();
+}
+
+// ─── Input Handling ────────────────────────────────────────────────────────────
+function handleInput(px, py) {
+  if (state === 'start') {
+    state = 'playing';
+    initGame();
+    return;
+  }
+  if (state === 'gameover') {
+    // Only respond if reveal is reasonably done
+    if (gameOverReveal > 0.35) {
+      state = 'playing';
+      gameOverReveal = 0;
+      initGame();
+    }
+    return;
+  }
+  if (state !== 'playing') return;
+
+  // Hit test roots
+  let hit = null;
+  for (const r of roots) {
+    if (!r.merging && r.isHit(px, py)) { hit = r; break; }
+  }
+  if (!hit) {
+    selectedRoot = null;
+    return;
+  }
+  if (!selectedRoot) {
+    selectedRoot = hit;
+    hit.selected = true;
+    return;
+  }
+  if (selectedRoot === hit) {
+    // Deselect
+    selectedRoot.selected = false;
+    selectedRoot = null;
+    return;
+  }
+  if (selectedRoot.value === hit.value && !hit.falling && !selectedRoot.falling) {
+    // MERGE!
+    selectedRoot.selected = false;
+    handleMerge(selectedRoot, hit);
+  } else {
+    // Swap selection
+    selectedRoot.selected = false;
+    selectedRoot = hit;
+    hit.selected = true;
+  }
+}
+
+canvas.addEventListener('pointerdown', e => {
+  e.preventDefault();
+  const rect = canvas.getBoundingClientRect();
+  const sx = (e.clientX - rect.left) * (W / rect.width);
+  const sy = (e.clientY - rect.top)  * (H / rect.height);
+  // Apply inverse shake offset
+  handleInput(sx - shakeX, sy - shakeY);
+});
+
+window.addEventListener('keydown', e => {
+  if (e.code === 'Space' || e.code === 'Enter') {
+    e.preventDefault();
+    if (state === 'start' || state === 'gameover') {
+      if (state === 'gameover' && gameOverReveal < 0.35) return;
+      if (state === 'gameover') { state = 'playing'; gameOverReveal = 0; initGame(); }
+      else { state = 'playing'; initGame(); }
+    }
+  }
+});
+
+// ─── Game Loop ─────────────────────────────────────────────────────────────────
+let lastTime = null;
+let totalTime = 0;
+
+function gameLoop(ts) {
+  requestAnimationFrame(gameLoop);
+  if (!lastTime) { lastTime = ts; return; }
+  const dt = Math.min((ts - lastTime) / 1000, 0.05);
+  lastTime = ts;
+
+  if (state === 'playing') totalTime += dt;
+  if (state === 'start') totalTime += dt;
+
+  const t = totalTime;
+
+  // Screen shake update
+  if (shakeTimer > 0) {
+    shakeTimer -= dt;
+    const progress = shakeTimer / shakeDuration;
+    const mag = shakeMag * progress;
+    shakeX = (Math.random() - 0.5) * mag * 2;
+    shakeY = (Math.random() - 0.5) * mag * 2;
+  } else {
+    shakeX = 0; shakeY = 0;
+  }
+
+  ctx.save();
+  ctx.translate(shakeX, shakeY);
+
+  if (state === 'start') {
+    drawStartScreen(t);
+    ctx.restore();
+    return;
+  }
+
+  if (state === 'gameover') {
+    drawGameOverScreen(dt, t);
+    ctx.restore();
+    return;
+  }
+
+  // ── PLAYING ──
+
+  // Update mud
+  mudSpeed = getMudSpeed();
+  mudY -= mudSpeed * dt;
+  if (mudY < 0) mudY = 0;
+
+  // Update combo timer
+  if (comboTimer > 0) {
+    comboTimer -= dt;
+    if (comboTimer <= 0) { comboCount = 0; }
+  }
+
+  // Palette flash overlay
+  if (paletteFlashTimer > 0) {
+    paletteFlashTimer -= dt;
+  }
+
+  // Update roots
+  for (const r of roots) r.update(dt);
+
+  // Refill empty slots
+  const occupiedSlots = new Set(roots.filter(r => !r.merging).map(r => r.slot));
+  for (let i = 0; i < SLOT_COUNT; i++) {
+    if (!occupiedSlots.has(i)) {
+      spawnRoot(i, undefined, -ROOT_RADIUS * 2);
+    }
+  }
+
+  // Update particles
+  particles = particles.filter(p => p.life > 0);
+  for (const p of particles) p.update(dt);
+
+  // Update floating texts
+  floatingTexts = floatingTexts.filter(f => f.life > 0);
+  for (const f of floatingTexts) f.update(dt);
+
+  // Score pulse
+  // (handled in drawHUD)
+
+  // ── Draw ──
+  drawBackground();
+  drawStalactites();
+
+  // Draw roots
+  for (const r of roots) r.draw();
+
+  // Draw mud
+  drawMud(t);
+
+  // Draw particles on top
+  for (const p of particles) p.draw();
+  for (const f of floatingTexts) f.draw();
+
+  // Palette flash overlay
+  if (paletteFlashTimer > 0) {
+    ctx.fillStyle = `rgba(255,255,255,${paletteFlashTimer * 1.5})`;
+    ctx.fillRect(0, 0, W, H);
+  }
+
+  drawHUD(dt);
+
+  // Check game over
+  if (checkGameOver()) {
+    state = 'gameover';
+    gameOverReveal = 0;
+    triggerShake(14, 0.55);
+    if (score > bestScore) {
+      bestScore = score;
+      localStorage.setItem('rootMergeBest', String(bestScore));
+    }
+  }
+
+  ctx.restore();
+}
+
+// ─── Boot ──────────────────────────────────────────────────────────────────────
+generateStalactites();
+requestAnimationFrame(gameLoop);
+
+})();
+</script>
+</body>
+</html>
